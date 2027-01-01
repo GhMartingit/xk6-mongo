@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Extended JSON in filters and documents** ([#71](https://github.com/GhMartingit/xk6-mongo/issues/71)): `{ "$oid": … }`, `{ "$date": … }`, `{ "$numberLong": … }` and the other canonical Extended JSON wrappers are now sent as their BSON types instead of as a sub-document with a field named `$oid`. An invalid value, such as a malformed ObjectId, now returns an error.
+- **Key order in sorts, pipelines and index keys** ([#71](https://github.com/GhMartingit/xk6-mongo/issues/71)): the sort argument of `find`, the options of `findWithOptions`, the pipelines of `aggregate` and `watch`, and the keys of `createIndex` now keep the key order of the JavaScript object, so multi-field sorts, `$sort` stages and compound indexes are no longer shuffled.
+
 ## [1.4.0] - 2026-10-13
 
 ### Added

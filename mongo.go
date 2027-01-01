@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/grafana/sobek"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
@@ -148,6 +149,12 @@ func (c *Client) Insert(database string, collection string, doc any) error {
 		return err
 	}
 
+	doc, err = toBSON(doc)
+	if err != nil {
+		log.Printf(errInsertingDocument, err)
+		return err
+	}
+
 	ctx, cancel := c.getContext()
 	defer cancel()
 
@@ -171,10 +178,18 @@ func (c *Client) InsertMany(database string, collection string, docs []any) erro
 		return err
 	}
 
+	converted := make([]any, len(docs))
+	for i, doc := range docs {
+		if converted[i], err = toBSON(doc); err != nil {
+			log.Printf(errInsertingDocuments, err)
+			return err
+		}
+	}
+
 	ctx, cancel := c.getContext()
 	defer cancel()
 
-	_, err = col.InsertMany(ctx, docs)
+	_, err = col.InsertMany(ctx, converted)
 	if err != nil {
 		log.Printf(errInsertingDocuments, err)
 		return err
@@ -195,6 +210,10 @@ func (c *Client) Upsert(database string, collection string, filter any, upsert a
 
 	opts := options.Update().SetUpsert(true)
 
+	if filter, err = toBSON(filter); err != nil {
+		log.Printf(errPerformingUpsert, err)
+		return err
+	}
 	updateDoc, err := prepareUpdateDocument(upsert)
 	if err != nil {
 		log.Printf(errPreparingUpsertDoc, err)
@@ -252,7 +271,9 @@ var (
 	errDatabaseEmpty  = errors.New("database name cannot be empty")
 )
 
-func (c *Client) Find(database string, collection string, filter any, sort any, limit int64) ([]bson.M, error) {
+// Find returns documents matching filter. sort is taken as the script's own
+// value so that a sort on several fields keeps the order it was written in.
+func (c *Client) Find(database string, collection string, filter any, sort sobek.Value, limit int64) ([]bson.M, error) {
 	if limit < 0 {
 		return nil, errLimitNeg
 	}
@@ -266,7 +287,20 @@ func (c *Client) Find(database string, collection string, filter any, sort any, 
 	ctx, cancel := c.getContext()
 	defer cancel()
 
-	opts := options.Find().SetSort(sort).SetLimit(limit)
+	if filter, err = toBSON(filter); err != nil {
+		log.Printf(errFindingDocuments, err)
+		return nil, err
+	}
+	sortSpec, err := toBSON(sort)
+	if err != nil {
+		log.Printf(errFindingDocuments, err)
+		return nil, err
+	}
+
+	opts := options.Find().SetLimit(limit)
+	if sortSpec != nil {
+		opts.SetSort(sortSpec)
+	}
 	cur, err := col.Find(ctx, filter, opts)
 	if err != nil {
 		log.Printf(errFindingDocuments, err)
@@ -282,8 +316,10 @@ func (c *Client) Find(database string, collection string, filter any, sort any, 
 	return results, nil
 }
 
-// FindWithOptions provides advanced find options including batch size control
-func (c *Client) FindWithOptions(database string, collection string, filter any, findOptions map[string]any) ([]bson.M, error) {
+// FindWithOptions provides advanced find options including batch size control.
+// findOptions is taken as the script's own value so that its sort and
+// projection keep the key order they were written in.
+func (c *Client) FindWithOptions(database string, collection string, filter any, findOptions sobek.Value) ([]bson.M, error) {
 	col, err := c.getCollection(database, collection)
 	if err != nil {
 		log.Printf(errValidatingCollection, err)
@@ -293,25 +329,35 @@ func (c *Client) FindWithOptions(database string, collection string, filter any,
 	ctx, cancel := c.getContext()
 	defer cancel()
 
+	if filter, err = toBSON(filter); err != nil {
+		log.Printf(errFindingDocuments, err)
+		return nil, err
+	}
+	findOptionsMap, err := optionsToMap(findOptions)
+	if err != nil {
+		log.Printf(errFindingDocuments, err)
+		return nil, err
+	}
+
 	opts := options.Find()
 
 	// Apply options from map
-	if limit, ok := findOptions["limit"].(int64); ok && limit > 0 {
+	if limit, ok := findOptionsMap["limit"].(int64); ok && limit > 0 {
 		opts.SetLimit(limit)
 	}
-	if skip, ok := findOptions["skip"].(int64); ok && skip > 0 {
+	if skip, ok := findOptionsMap["skip"].(int64); ok && skip > 0 {
 		opts.SetSkip(skip)
 	}
-	if sort, ok := findOptions["sort"]; ok {
+	if sort, ok := findOptionsMap["sort"]; ok {
 		opts.SetSort(sort)
 	}
-	if batchSize, ok := findOptions["batch_size"].(int32); ok && batchSize > 0 {
+	if batchSize, ok := findOptionsMap["batch_size"].(int32); ok && batchSize > 0 {
 		opts.SetBatchSize(batchSize)
 	}
-	if projection, ok := findOptions["projection"]; ok {
+	if projection, ok := findOptionsMap["projection"]; ok {
 		opts.SetProjection(projection)
 	}
-	if hint, ok := findOptions["hint"]; ok {
+	if hint, ok := findOptionsMap["hint"]; ok {
 		opts.SetHint(hint)
 	}
 
@@ -330,8 +376,10 @@ func (c *Client) FindWithOptions(database string, collection string, filter any,
 	return results, nil
 }
 
-func (c *Client) Aggregate(database string, collection string, pipeline any) ([]bson.M, error) {
-	if pipeline == nil {
+// Aggregate runs pipeline. The pipeline is taken as the script's own value so
+// that stages such as $sort keep the key order they were written in.
+func (c *Client) Aggregate(database string, collection string, pipeline sobek.Value) ([]bson.M, error) {
+	if isNullish(pipeline) {
 		return nil, errPipelineNil
 	}
 
@@ -344,7 +392,13 @@ func (c *Client) Aggregate(database string, collection string, pipeline any) ([]
 	ctx, cancel := c.getContext()
 	defer cancel()
 
-	cur, err := col.Aggregate(ctx, pipeline)
+	stages, err := toBSON(pipeline)
+	if err != nil {
+		log.Printf(errAggregating, err)
+		return nil, err
+	}
+
+	cur, err := col.Aggregate(ctx, stages)
 	if err != nil {
 		log.Printf(errAggregating, err)
 		return nil, err
@@ -369,6 +423,11 @@ func (c *Client) FindOne(database string, collection string, filter any) (bson.M
 	ctx, cancel := c.getContext()
 	defer cancel()
 
+	if filter, err = toBSON(filter); err != nil {
+		log.Printf(errFindingDocument, err)
+		return nil, err
+	}
+
 	var result bson.M
 	err = col.FindOne(ctx, filter).Decode(&result)
 	if err != nil {
@@ -390,6 +449,10 @@ func (c *Client) UpdateOne(database string, collection string, filter any, data 
 		return err
 	}
 
+	if filter, err = toBSON(filter); err != nil {
+		log.Printf(errPreparingUpdateDoc, err)
+		return err
+	}
 	update, err := prepareUpdateDocument(data)
 	if err != nil {
 		log.Printf(errPreparingUpdateDoc, err)
@@ -419,6 +482,10 @@ func (c *Client) UpdateMany(database string, collection string, filter any, data
 		return err
 	}
 
+	if filter, err = toBSON(filter); err != nil {
+		log.Printf(errPreparingUpdateDoc, err)
+		return err
+	}
 	update, err := prepareUpdateDocument(data)
 	if err != nil {
 		log.Printf(errPreparingUpdateDoc, err)
@@ -453,6 +520,15 @@ func (c *Client) ReplaceOne(database string, collection string, filter any, repl
 
 	ctx, cancel := c.getContext()
 	defer cancel()
+
+	if filter, err = toBSON(filter); err != nil {
+		log.Printf(errReplacingDocument, err)
+		return err
+	}
+	if replacement, err = toBSON(replacement); err != nil {
+		log.Printf(errReplacingDocument, err)
+		return err
+	}
 
 	_, err = col.ReplaceOne(ctx, filter, replacement)
 	if err != nil {
@@ -500,6 +576,11 @@ func (c *Client) DeleteOne(database string, collection string, filter any) error
 	ctx, cancel := c.getContext()
 	defer cancel()
 
+	if filter, err = toBSON(filter); err != nil {
+		log.Printf(errDeletingDocument, err)
+		return err
+	}
+
 	_, err = col.DeleteOne(ctx, filter)
 	if err != nil {
 		log.Printf(errDeletingDocument, err)
@@ -518,6 +599,11 @@ func (c *Client) DeleteMany(database string, collection string, filter any) erro
 
 	ctx, cancel := c.getContext()
 	defer cancel()
+
+	if filter, err = toBSON(filter); err != nil {
+		log.Printf(errDeletingDocuments, err)
+		return err
+	}
 
 	_, err = col.DeleteMany(ctx, filter)
 	if err != nil {
@@ -541,6 +627,11 @@ func (c *Client) Distinct(database string, collection string, field string, filt
 
 	ctx, cancel := c.getContext()
 	defer cancel()
+
+	if filter, err = toBSON(filter); err != nil {
+		log.Printf(errGettingDistinctValues, err)
+		return nil, err
+	}
 
 	result, err := col.Distinct(ctx, field, filter)
 	if err != nil {
@@ -580,6 +671,11 @@ func (c *Client) CountDocuments(database string, collection string, filter any) 
 	ctx, cancel := c.getContext()
 	defer cancel()
 
+	if filter, err = toBSON(filter); err != nil {
+		log.Printf(errCountingDocuments, err)
+		return 0, err
+	}
+
 	count, err := col.CountDocuments(ctx, filter)
 	if err != nil {
 		log.Printf(errCountingDocuments, err)
@@ -601,6 +697,15 @@ func (c *Client) FindOneAndUpdate(database string, collection string, filter any
 
 	ctx, cancel := c.getContext()
 	defer cancel()
+
+	if filter, err = toBSON(filter); err != nil {
+		log.Printf(errFindingAndUpdating, err)
+		return nil, err
+	}
+	if update, err = toBSON(update); err != nil {
+		log.Printf(errFindingAndUpdating, err)
+		return nil, err
+	}
 
 	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
 	var out bson.M
@@ -650,8 +755,10 @@ func (c *Client) BulkWrite(database string, collection string, operations []mong
 }
 
 // CreateIndex creates an index on a collection and returns the index name.
-func (c *Client) CreateIndex(database string, collection string, keys any, indexOptions map[string]any) (string, error) {
-	if keys == nil {
+// keys is taken as the script's own value so that a compound index keeps the
+// field order it was written in.
+func (c *Client) CreateIndex(database string, collection string, keys sobek.Value, indexOptions map[string]any) (string, error) {
+	if isNullish(keys) {
 		return "", errKeysNil
 	}
 
@@ -680,8 +787,14 @@ func (c *Client) CreateIndex(database string, collection string, keys any, index
 		}
 	}
 
+	indexKeys, err := toBSON(keys)
+	if err != nil {
+		log.Printf(errCreatingIndex, err)
+		return "", err
+	}
+
 	model := mongo.IndexModel{
-		Keys:    keys,
+		Keys:    indexKeys,
 		Options: opts,
 	}
 
@@ -746,15 +859,20 @@ func (c *Client) ListIndexes(database string, collection string) ([]bson.M, erro
 
 // Watch opens a change stream on a collection and collects events for the specified duration.
 // Change streams require a MongoDB replica set or sharded cluster.
-func (c *Client) Watch(database string, collection string, pipeline any, durationMs int64) ([]bson.M, error) {
+func (c *Client) Watch(database string, collection string, pipeline sobek.Value, durationMs int64) ([]bson.M, error) {
 	col, err := c.getCollection(database, collection)
 	if err != nil {
 		log.Printf(errValidatingCollection, err)
 		return nil, err
 	}
 
-	if pipeline == nil {
-		pipeline = []bson.M{}
+	stages, err := toBSON(pipeline)
+	if err != nil {
+		log.Printf(errWatchingCollection, err)
+		return nil, err
+	}
+	if stages == nil {
+		stages = bson.A{}
 	}
 
 	watchDuration := time.Duration(durationMs) * time.Millisecond
@@ -765,7 +883,7 @@ func (c *Client) Watch(database string, collection string, pipeline any, duratio
 	ctx, cancel := context.WithTimeout(context.Background(), watchDuration)
 	defer cancel()
 
-	cs, err := col.Watch(ctx, pipeline)
+	cs, err := col.Watch(ctx, stages)
 	if err != nil {
 		log.Printf(errWatchingCollection, err)
 		return nil, err
@@ -827,6 +945,9 @@ func (s *Session) Insert(database string, collection string, doc any) error {
 	if err != nil {
 		return err
 	}
+	if doc, err = toBSON(doc); err != nil {
+		return err
+	}
 	ctx, cancel := s.client.getContext()
 	defer cancel()
 	return mongo.WithSession(ctx, s.session, func(sc mongo.SessionContext) error {
@@ -839,6 +960,9 @@ func (s *Session) Insert(database string, collection string, doc any) error {
 func (s *Session) FindOne(database string, collection string, filter any) (bson.M, error) {
 	col, err := s.client.getCollection(database, collection)
 	if err != nil {
+		return nil, err
+	}
+	if filter, err = toBSON(filter); err != nil {
 		return nil, err
 	}
 	ctx, cancel := s.client.getContext()
@@ -862,6 +986,9 @@ func (s *Session) UpdateOne(database string, collection string, filter any, data
 	if err != nil {
 		return err
 	}
+	if filter, err = toBSON(filter); err != nil {
+		return err
+	}
 	update, err := prepareUpdateDocument(data)
 	if err != nil {
 		return err
@@ -878,6 +1005,9 @@ func (s *Session) UpdateOne(database string, collection string, filter any, data
 func (s *Session) DeleteOne(database string, collection string, filter any) error {
 	col, err := s.client.getCollection(database, collection)
 	if err != nil {
+		return err
+	}
+	if filter, err = toBSON(filter); err != nil {
 		return err
 	}
 	ctx, cancel := s.client.getContext()
@@ -1030,6 +1160,11 @@ const setOperator = "$set"
 func prepareUpdateDocument(data any) (any, error) {
 	if data == nil {
 		return nil, fmt.Errorf("update document cannot be nil")
+	}
+
+	data, err := toBSON(data)
+	if err != nil {
+		return nil, err
 	}
 
 	if isPipelineUpdate(data) || updateDocumentHasOperator(data) {

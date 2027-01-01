@@ -215,14 +215,14 @@ func TestCreateIndexValidation(t *testing.T) {
 	})
 
 	t.Run("empty database", func(t *testing.T) {
-		_, err := client.CreateIndex("", "col", bson.M{"field": 1}, nil)
+		_, err := client.CreateIndex("", "col", jsValue(bson.M{"field": 1}), nil)
 		if err == nil {
 			t.Error("Expected error for empty database")
 		}
 	})
 
 	t.Run("empty collection", func(t *testing.T) {
-		_, err := client.CreateIndex("db", "", bson.M{"field": 1}, nil)
+		_, err := client.CreateIndex("db", "", jsValue(bson.M{"field": 1}), nil)
 		if err == nil {
 			t.Error("Expected error for empty collection")
 		}

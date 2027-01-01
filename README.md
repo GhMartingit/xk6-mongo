@@ -190,6 +190,23 @@ export default () => {
 }
 ```
 
+### ObjectIds, Dates and Key Order
+
+Filters, documents, updates and pipelines understand MongoDB Extended JSON, so values such as `{ "$oid": … }`, `{ "$date": … }`, `{ "$numberLong": … }` and `{ "$numberDecimal": … }` reach the server as their BSON types:
+
+```js
+client.find("db", "orders", { _id: { "$oid": "665f1c2e9b1e8a3d4c5b6a7f" } });
+client.find("db", "orders", { createdAt: { $gte: { "$date": "2024-01-01T00:00:00Z" } } });
+```
+
+Sort specs (in `find`, `findWithOptions` and `$sort` stages), pipelines and index keys keep the order their keys are written in, so a sort on several fields or a compound index works as expected:
+
+```js
+client.find("db", "orders", {}, { createdAt: -1, total: 1 });
+client.aggregate("db", "orders", [{ $sort: { createdAt: -1, total: 1 } }]);
+client.createIndex("db", "orders", { customer: 1, createdAt: -1 });
+```
+
 ### Bulk Operations
 
 ```js
