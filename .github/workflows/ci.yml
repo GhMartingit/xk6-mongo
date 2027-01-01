@@ -141,6 +141,7 @@ jobs:
           xk6 build "$v1" --output ./k6-v1 --with github.com/GhMartingit/xk6-mongo=.
           ./k6-v1 version
           ./k6-v1 run examples/smoke-test.js
+          ./k6-v1 run -e VUS=2 -e DURATION=5s examples/load-test.js
 
       - name: Build and run against k6 v2
         run: |
@@ -149,3 +150,4 @@ jobs:
           xk6 build "$v2" --output ./k6-v2 --with github.com/GhMartingit/xk6-mongo=.
           ./k6-v2 version
           ./k6-v2 run examples/smoke-test.js
+          ./k6-v2 run -e VUS=2 -e DURATION=5s examples/load-test.js

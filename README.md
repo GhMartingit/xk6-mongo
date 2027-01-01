@@ -50,7 +50,7 @@ xk6 build v2.3.0 --with github.com/GhMartingit/xk6-mongo   # k6 v2.x
 To make development a little smoother, use the `Makefile` in the root folder. The default target will format your code, run tests, and create a `k6` binary with your local code rather than from GitHub.
 
 ```shell
-git clone git@github.com/GhMartingit/xk6-mongo.git
+git clone https://github.com/GhMartingit/xk6-mongo.git
 cd xk6-mongo
 make build
 ```
@@ -59,6 +59,104 @@ Using the `k6` binary with `xk6-mongo`, run the k6 test as usual:
 
 ```bash
 ./k6 run test.js
+```
+
+## Quick start: run a load test
+
+1. Start a local MongoDB:
+
+    ```bash
+    docker run -d --rm --name xk6-mongo -p 27017:27017 mongo:7
+    ```
+
+2. Build k6 with the extension (see [Build](#build)), then run the ready-made script:
+
+    ```bash
+    ./k6 run examples/load-test.js
+    # point it at your own server and change the load:
+    ./k6 run -e MONGO_URI=mongodb://user:pass@host:27017 -e VUS=50 -e DURATION=2m examples/load-test.js
+    ```
+
+This is [`examples/load-test.js`](examples/load-test.js). It seeds 500 orders in `setup()`, then each virtual user looks up random orders by ObjectId (`{ $oid: ... }`) and reads a page sorted on two fields, with checks and thresholds, and drops the collection in `teardown()`:
+
+```js
+// A ready-to-run load test. setup() seeds an "orders" collection, then every
+// virtual user (VU) looks up random orders by ObjectId ({ $oid: ... }) and
+// reads a page of pending orders sorted on two fields. teardown() drops the
+// collection.
+//
+//   ./k6 run examples/load-test.js
+//   ./k6 run -e MONGO_URI=mongodb://user:pass@host:27017 -e VUS=50 -e DURATION=2m examples/load-test.js
+import { check } from 'k6';
+import xk6_mongo from 'k6/x/mongo';
+
+const MONGO_URI = __ENV.MONGO_URI || 'mongodb://localhost:27017';
+const DB = 'xk6_mongo_loadtest';
+const COLLECTION = 'orders';
+const SEED_ORDERS = 500;
+const PAGE_SIZE = 20;
+
+export const options = {
+  vus: Number(__ENV.VUS || 10),
+  duration: __ENV.DURATION || '30s',
+  thresholds: {
+    checks: ['rate>0.99'],
+    iteration_duration: ['p(95)<500'],
+  },
+};
+
+// Each VU opens its own client when it starts.
+const client = xk6_mongo.newClient(MONGO_URI);
+
+// A fixed 24-character hex ObjectId for order number n.
+function orderId(n) {
+  return n.toString(16).padStart(24, '0');
+}
+
+export function setup() {
+  client.dropCollection(DB, COLLECTION);
+
+  const orders = [];
+  for (let i = 1; i <= SEED_ORDERS; i++) {
+    orders.push({
+      _id: { $oid: orderId(i) }, // stored as a real ObjectId
+      customer: `customer-${i % 25}`,
+      status: i % 3 === 0 ? 'shipped' : 'pending',
+      priority: (i % 3) + 1,
+      total: (i * 37) % 1000,
+      createdAt: { $date: new Date(Date.UTC(2026, 0, 1) + i * 3600000).toISOString() },
+    });
+  }
+  client.insertMany(DB, COLLECTION, orders);
+
+  // The compound index matches the sort below, in the same key order.
+  client.createIndex(DB, COLLECTION, { status: 1, priority: -1, total: 1 });
+
+  return { ids: orders.map((o) => o._id.$oid) };
+}
+
+export default function (data) {
+  // 1. Point lookup by ObjectId.
+  const id = data.ids[Math.floor(Math.random() * data.ids.length)];
+  const order = client.findOne(DB, COLLECTION, { _id: { $oid: id } });
+  check(order, {
+    'order found by $oid': (o) => o !== null && o !== undefined && typeof o.customer === 'string',
+  });
+
+  // 2. A page of pending orders: highest priority first, then lowest total.
+  const page = client.find(DB, COLLECTION, { status: 'pending' }, { priority: -1, total: 1 }, PAGE_SIZE);
+  check(page, {
+    'page is full': (p) => p.length === PAGE_SIZE,
+    'sorted by priority desc, then total asc': (p) =>
+      p.every((o, i) => i === 0 || p[i - 1].priority > o.priority ||
+        (p[i - 1].priority === o.priority && p[i - 1].total <= o.total)),
+  });
+}
+
+export function teardown() {
+  client.dropCollection(DB, COLLECTION);
+  client.disconnect();
+}
 ```
 
 ## Configuration
@@ -86,26 +184,41 @@ const client = xk6_mongo.newClientWithOptions('mongodb://localhost:27017', clien
 
 ## Examples
 
-### Document Insertion Test
+### Write load test
+
+Inserts one document per iteration from 20 virtual users for a minute, and fails the run if more than 1% of the inserts fail:
 
 ```js
+import { check } from 'k6';
+import exec from 'k6/execution';
 import xk6_mongo from 'k6/x/mongo';
 
+export const options = {
+    vus: 20,
+    duration: '1m',
+    thresholds: { checks: ['rate>0.99'] },
+};
 
 const client = xk6_mongo.newClient('mongodb://localhost:27017');
-export default ()=> {
 
-    let doc = {
-        correlationId: `test--mongodb`,
-        title: 'Perf test experiment',
-        url: 'example.com',
-        locale: 'en',
-        time: `${new Date(Date.now()).toISOString()}`
-    };
-
-    client.insert("testdb", "testcollection", doc);
+export default () => {
+    let ok = true;
+    try {
+        client.insert("testdb", "events", {
+            correlationId: `vu${exec.vu.idInTest}-it${exec.vu.iterationInScenario}`,
+            title: 'Perf test experiment',
+            createdAt: { $date: new Date().toISOString() },
+        });
+    } catch (e) {
+        ok = false;
+        console.error(`insert failed: ${e.message}`);
+    }
+    check(null, { 'insert succeeded': () => ok });
 }
 
+export function teardown() {
+    client.dropCollection("testdb", "events");
+}
 ```
 
 ### Passing custom `clientOptions` to the mongo client
@@ -192,7 +305,7 @@ export default () => {
 
 ### ObjectIds, Dates and Key Order
 
-Filters, documents, updates and pipelines understand MongoDB Extended JSON, so values such as `{ "$oid": … }`, `{ "$date": … }`, `{ "$numberLong": … }` and `{ "$numberDecimal": … }` reach the server as their BSON types:
+Since v1.4.1, filters, documents, updates and pipelines understand MongoDB Extended JSON, so values such as `{ "$oid": … }`, `{ "$date": … }`, `{ "$numberLong": … }` and `{ "$numberDecimal": … }` reach the server as their BSON types:
 
 ```js
 client.find("db", "orders", { _id: { "$oid": "665f1c2e9b1e8a3d4c5b6a7f" } });
@@ -206,6 +319,8 @@ client.find("db", "orders", {}, { createdAt: -1, total: 1 });
 client.aggregate("db", "orders", [{ $sort: { createdAt: -1, total: 1 } }]);
 client.createIndex("db", "orders", { customer: 1, createdAt: -1 });
 ```
+
+An invalid value, such as a malformed ObjectId, throws an error. Before v1.4.1, `{ "$oid": … }` was sent as a sub-document and multi-field sorts could come back in the wrong order ([#71](https://github.com/GhMartingit/xk6-mongo/issues/71)). The [quick start script](examples/load-test.js) checks both cases under load.
 
 ### Bulk Operations
 
@@ -361,12 +476,13 @@ export default () => {
 
 ## Error Handling
 
-All operations include built-in validation and timeout handling:
+All operations include built-in validation and timeout handling. A failed operation throws a JavaScript error, so wrap calls in `try`/`catch` when a script should keep going:
 
 ```js
-const error = client.insert("testdb", "testcol", doc);
-if (error) {
-    console.error(`Insert failed: ${error.message}`);
+try {
+    client.insert("testdb", "testcol", doc);
+} catch (e) {
+    console.error(`Insert failed: ${e.message}`);
 }
 ```
 
