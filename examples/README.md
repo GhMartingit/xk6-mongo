@@ -26,6 +26,15 @@ Stop MongoDB when done:
 docker stop xk6-mongo
 ```
 
+## Load test
+
+`load-test.js` is a complete load test rather than a single call: it seeds an `orders` collection, runs 10 virtual users for 30 seconds that look orders up by ObjectId (`{ $oid: ... }`) and read pages sorted on two fields, checks the results and drops the collection at the end.
+
+```bash
+./k6 run examples/load-test.js
+./k6 run -e MONGO_URI=mongodb://host:27017 -e VUS=50 -e DURATION=2m examples/load-test.js
+```
+
 ## Suggested run order
 
 The scripts are independent, but this order produces readable output:
@@ -63,3 +72,4 @@ Run a script like this:
 
 - Update helpers accept either a full update document with operators (e.g., `{ $set: { ... } }`) or a plain object, which is automatically wrapped in `$set`.
 - ReplaceOne replaces the entire document (unlike UpdateOne which modifies specific fields). The replacement document must not contain any update operators.
+- A failed operation throws a JavaScript error. Wrap a call in `try`/`catch` if the script should carry on after it.
