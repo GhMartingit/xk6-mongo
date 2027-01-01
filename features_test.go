@@ -71,7 +71,7 @@ func TestAllFeatures(t *testing.T) {
 	})
 
 	t.Run("Find_Operation", func(t *testing.T) {
-		results, err := client.Find(db, col, bson.M{"active": true}, bson.M{"age": 1}, 10)
+		results, err := client.Find(db, col, bson.M{"active": true}, jsValue(bson.M{"age": 1}), 10)
 		if err != nil {
 			t.Fatalf("Find failed: %v", err)
 		}
@@ -82,7 +82,7 @@ func TestAllFeatures(t *testing.T) {
 	})
 
 	t.Run("FindWithOptions_Operation", func(t *testing.T) {
-		indexName, err := client.CreateIndex(db, col, bson.M{"age": -1}, map[string]any{
+		indexName, err := client.CreateIndex(db, col, jsValue(bson.M{"age": -1}), map[string]any{
 			"name": "age_desc_idx",
 		})
 		if err != nil {
@@ -97,7 +97,7 @@ func TestAllFeatures(t *testing.T) {
 			"hint":       indexName,
 		}
 
-		results, err := client.FindWithOptions(db, col, bson.M{"active": true}, options)
+		results, err := client.FindWithOptions(db, col, bson.M{"active": true}, jsValue(options))
 		if err != nil {
 			t.Fatalf("FindWithOptions failed: %v", err)
 		}
@@ -208,7 +208,7 @@ func TestAllFeatures(t *testing.T) {
 			}},
 		}
 
-		results, err := client.Aggregate(db, col, pipeline)
+		results, err := client.Aggregate(db, col, jsValue(pipeline))
 		if err != nil {
 			t.Fatalf("Aggregate failed: %v", err)
 		}
@@ -280,7 +280,7 @@ func TestAllFeatures(t *testing.T) {
 		// Insert a document so the collection exists
 		_ = client.Insert(db, col, bson.M{"_id": "idx-test-1", "name": "IndexTest", "email": "idx@test.com"})
 
-		name, err := client.CreateIndex(db, col, bson.M{"name": 1}, nil)
+		name, err := client.CreateIndex(db, col, jsValue(bson.M{"name": 1}), nil)
 		if err != nil {
 			t.Fatalf("CreateIndex failed: %v", err)
 		}
@@ -291,7 +291,7 @@ func TestAllFeatures(t *testing.T) {
 	})
 
 	t.Run("CreateIndex_WithOptions", func(t *testing.T) {
-		name, err := client.CreateIndex(db, col, bson.M{"email": 1}, map[string]any{
+		name, err := client.CreateIndex(db, col, jsValue(bson.M{"email": 1}), map[string]any{
 			"unique": true,
 			"name":   "email_unique_idx",
 		})
