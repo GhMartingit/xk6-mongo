@@ -8,6 +8,9 @@ All notable changes to this project will be documented in this file.
 - **Extended JSON in filters and documents** ([#71](https://github.com/GhMartingit/xk6-mongo/issues/71)): `{ "$oid": … }`, `{ "$date": … }`, `{ "$numberLong": … }` and the other canonical Extended JSON wrappers are now sent as their BSON types instead of as a sub-document with a field named `$oid`. An invalid value, such as a malformed ObjectId, now returns an error.
 - **Key order in sorts, pipelines and index keys** ([#71](https://github.com/GhMartingit/xk6-mongo/issues/71)): the sort argument of `find`, the options of `findWithOptions`, the pipelines of `aggregate` and `watch`, and the keys of `createIndex` now keep the key order of the JavaScript object, so multi-field sorts, `$sort` stages and compound indexes are no longer shuffled.
 
+### Changed
+- **Dependency refresh**: `go.mongodb.org/mongo-driver` v1.17.9 → v1.17.10. k6 stays on v1.8.2 and v2.3.0: k6 v1.8.3 needs a newer `sobek` that k6 v2.3.0 doesn't compile with, and k6 v2.4.0 needs a newer `chromedp/cdproto` that k6 v1.8.3's browser module doesn't compile with, so neither new k6 release can be combined with the other major version this extension also supports.
+
 ### Security
 - **Dependency bumps for the vulnerability scan**: `golang.org/x/net` v0.60.0 → v0.65.0 (GO-2026-7051, excessive CPU in IDNA processing) and `github.com/klauspost/compress` v1.20.0 → v1.20.5 (GO-2026-6865, panic on two-block frames). Both are indirect dependencies reached through the MongoDB driver. `go mod tidy` also moved `golang.org/x/crypto`, `sync`, `sys` and `text` to the versions `x/net` needs.
 

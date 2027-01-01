@@ -8,7 +8,7 @@ require (
 	github.com/grafana/sobek v0.0.0-20260908083152-4698bc773ae7
 	go.k6.io/k6 v1.8.2
 	go.k6.io/k6/v2 v2.3.0
-	go.mongodb.org/mongo-driver v1.17.9
+	go.mongodb.org/mongo-driver v1.17.10
 )
 
 require (
